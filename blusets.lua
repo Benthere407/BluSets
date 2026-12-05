@@ -21,7 +21,7 @@
 
 addon.name      = 'blusets';
 addon.author    = 'atom0s';
-addon.version   = '2.1.1';
+addon.version   = '2.2';
 addon.desc      = 'Manage blue magic spells with a window and slash commands, for Ashita v4 / VanaCore (CatsEyeXI).';
 addon.link      = 'https://github.com/Benthere407/BluSets';
 
@@ -174,7 +174,7 @@ ashita.events.register('command', 'command_cb', function (e)
         end);
 
         -- Apply the spell list..
-        if (blu.load_spells(ids)) then
+        if (blu.load_spells(ids, name)) then
             print(chat.header(addon.name):append(chat.message('Setting blue magic from spell set; please wait..')));
         end
         return;
@@ -211,6 +211,7 @@ ashita.events.register('command', 'command_cb', function (e)
         end
 
         ashita.fs.remove(path:append(name:append('.txt')));
+        blu.sets_changed();
 
         print(chat.header(addon.name):append(chat.message('Deleted spell list file: ')):append(chat.success(name)));
         return;

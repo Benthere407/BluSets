@@ -83,6 +83,13 @@ local blu = T{
     -- The result of the last finished spell set load.
     last_result = nil,
 
+    -- The name of the saved spell set last loaded.
+    loaded_set = nil,
+
+    -- The saved spell set holding the spells that are set, and the spells it was found for.
+    current_set = nil,
+    current_key = nil,
+
     -- The time the last spell change was sent. Blue magic cannot be cast for LOCK_SECONDS after each change.
     last_change = nil,
     LOCK_SECONDS = 60,
@@ -467,6 +474,7 @@ function blu.write_set(name, spells)
     end
     f:write(spells:concat('\n'));
     f:close();
+    blu.sets_changed();
     return true;
 end
 
@@ -507,6 +515,70 @@ function blu.names_to_ids(names)
     end);
 
     return ids, bad;
+end
+
+--[[
+* Returns text that is the same for any two lists holding the same spells, in any order.
+*
+* @param {table} ids - The spell ids. (Empty slots are ignored.)
+* @return {string} The text, empty if there are no spells.
+--]]
+local function get_set_key(ids)
+    local sorted = { };
+    T(ids):ieach(function (id)
+        if (id ~= 0) then
+            sorted[#sorted + 1] = id;
+        end
+    end);
+    table.sort(sorted);
+    return table.concat(sorted, ',');
+end
+
+--[[
+* Marks the saved spell sets as changed, so they are checked again.
+--]]
+function blu.sets_changed()
+    blu.current_key = nil;
+end
+
+--[[
+* Returns the saved spell set that matches the spells set on the player.
+*
+* Saved sets are compared with the spells themselves, so this also works for sets loaded before the addon was, and
+* follows changes made in the game menu.
+*
+* @param {table|nil} spells - The spells set on the player, as get_spells returns them. (Read when nil.)
+* @return {string|nil} The name of the set, nil if there is none.
+* @return {boolean} True if the name is the set last loaded and the spells no longer match it, false otherwise.
+--]]
+function blu.get_current_set(spells)
+    local key = get_set_key(spells or blu.get_spells());
+    if (key == '') then
+        return nil, false;
+    end
+
+    -- The set files are only read when the spells or the files change..
+    if (key ~= blu.current_key) then
+        local sets = blu.list_sets();
+
+        blu.current_key = key;
+        blu.current_set = nil;
+        sets:ieach(function (v)
+            local names = blu.read_set(v);
+            if (names ~= nil and get_set_key((blu.names_to_ids(names))) == key and (blu.current_set == nil or v == blu.loaded_set)) then
+                blu.current_set = v;
+            end
+        end);
+
+        if (not sets:hasval(blu.loaded_set)) then
+            blu.loaded_set = nil;
+        end
+    end
+
+    if (blu.current_set ~= nil) then
+        return blu.current_set, false;
+    end
+    return blu.loaded_set, blu.loaded_set ~= nil;
 end
 
 --[[
@@ -566,9 +638,10 @@ end
 * unset first and each missing spell is then set one at a time, waiting for the server to confirm each change.
 *
 * @param {table} ids - The spell ids to set. (Offset by 512.)
+* @param {string|nil} name - The name of the saved spell set being loaded, if any.
 * @return {boolean} True if the load was started, false otherwise.
 --]]
-function blu.load_spells(ids)
+function blu.load_spells(ids, name)
     if (blu.loader ~= nil) then
         print(chat.header(addon.name):append(chat.error('A spell set is already being loaded.')));
         return false;
@@ -605,6 +678,8 @@ function blu.load_spells(ids)
     end);
 
     blu.last_result = nil;
+    blu.loaded_set  = name;
+    blu.sets_changed();
     blu.loader = T{
         target      = target,
         skipped     = skipped,
@@ -761,9 +836,10 @@ end
 --[[
 * Returns the seconds left before blue magic can be cast again.
 *
+* @param {table|nil} spells - The spells set on the player, as get_spells returns them. (Read when nil.)
 * @return {number} The seconds left, 0 when spells can be cast.
 --]]
-function blu.get_lock_left()
+function blu.get_lock_left(spells)
     local left = 0;
     if (blu.last_change ~= nil) then
         left = math.max(0, blu.last_change + blu.LOCK_SECONDS - os.clock());
@@ -772,7 +848,7 @@ function blu.get_lock_left()
     -- The client knows better if it is tracking the recast of every set spell..
     local recast = AshitaCore:GetMemoryManager():GetRecast();
     local lowest = nil;
-    blu.get_spells():ieach(function (id)
+    (spells or blu.get_spells()):ieach(function (id)
         if (id ~= 0) then
             local timer = recast:GetSpellTimer(id + 512) / 60;
             lowest = lowest == nil and timer or math.min(lowest, timer);

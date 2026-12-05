@@ -20,9 +20,11 @@ Put this folder in `addonslusets`, then in game:
 
 The window is built on `vcmenu.lua`, the shared VanaCore menu library. Spell lists use bold shadowed text like the game menus.
 
-- **Spells**: click a spell to read the game's information on it, and double click it (or use **Add** and **Remove**) to select it, then **Apply**. Saved sets load into the selection; nothing changes on your character until you apply. Under the list, Active Traits shows trait points, tier and bonus for the selected spells or the spells on your character; hover a trait for the next tier that would add to it. Both views list your job traits; where a job and your spells give the same trait, the stronger tier is shown.
-- **Trait Search**: search a trait (`accuracy`, `physical`, `magic`..) or pick a type from the dropdown to see its spells, set cost, trait points and tiers. The spell list on the Spells page has type and trait dropdowns too.
+- **Spells**: click a spell to read the game's information on it, and double click it (or use **Add** and **Remove**) to select it, then **Apply**. Choosing a saved set puts it in the selection; nothing changes on your character until you apply, or press **Load** to set the chosen set straight away. Above the selected spells, **Equipped** names the saved set your character has on, or shows `(changed)` if the spells no longer match the set you loaded. Under the list, Active Traits shows trait points, tier and bonus for the selected spells or the spells on your character; hover a trait for the next tier that would add to it. Both views list your job traits; where a job and your spells give the same trait, the stronger tier is shown.
+- **Trait Search**: search a trait (`accuracy`, `physical`, `magic`..) or pick a type from the dropdown to see its spells, set cost, trait points and tiers. Each spell's row also shows its MP, cast and recast times, element, stats and description; hover a row for the full description, and double click it to select the spell. The spell list on the Spells page has type and trait dropdowns too.
 - **Settings**: bonus set points on top of your level amount, for your Assimilation merits and Boruko bonus.
+
+After a spell change, a small on screen timer counts down the blue magic lock and goes away when it ends. It shows with the window closed too, and can be dragged anywhere. With the window closed the addon does not read your spells; while it is open it reads them twice a second.
 
 While the window is open, VanaCore's `menus.ontop` setting is off so the game's windows stay behind it. Your setting is put back when the window closes.
 

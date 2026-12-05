@@ -67,6 +67,7 @@ local LEFT_W    = 690;      -- The width of the left side of the spells page..
 local LEVEL_CAP = 75;       -- CatsEye's level cap. Spells above it can be learned but not used..
 local LIST_MIN  = 140;      -- The shortest the spell list gets to make room for the active traits..
 local INFO_H    = 112;      -- The height of the spell information panel..
+local TRAIT_ROW = 28;       -- The height of a row on the trait search page..
 
 -- The melee traits listed together at the top of the active traits, by trait id..
 local TRAIT_ORDER = { [1] = 1, [3] = 2, [14] = 3, [18] = 4, [15] = 5, [16] = 6 };   -- Accuracy, Attack, Store TP, Dual Wield, Double, Triple
@@ -91,6 +92,9 @@ local defaults = T{
 
     -- The window scale.
     ui_scale = 1,
+
+    -- The position of the on screen lock timer. (false until the player moves it.)
+    lock_pos = false,
 };
 
 -- blusets UI Variables
@@ -102,6 +106,7 @@ local ui = {
     draft   = T{ },     -- The spells selected in the window..
     current = T{ },     -- The spells set on the player..
     refresh = 0,        -- The next time the current spells are read..
+    equipped = nil,     -- The saved set matching the spells on the player, and if it changed. { name, changed, empty }
 
     menu_font = nil,    -- The font of the spell text. (nil until loaded, false if unavailable.)
     menu_font_next = nil,
@@ -111,6 +116,7 @@ local ui = {
 
     info_id = nil,      -- The spell shown in the information panel..
     lock_left = 0,      -- The seconds left before blue magic can be cast..
+    lock_until = 0,     -- The time the lock ends, as of the last spell read..
 
     show_current = false,
     spell_filter = { '', },
@@ -454,12 +460,14 @@ end
 * @param {table} cols - The other columns: { x, text, color } inside the row.
 * @param {string|nil} tip - The tooltip of the row.
 * @param {boolean|nil} selected - True to highlight the row.
+* @param {number|nil} row_h - The row height at 100%. (MENU_ROW_H if nil.)
 * @return {boolean} True if the row was clicked.
 * @return {boolean} True if the row was double clicked.
 --]]
-local function menu_row(id, name, color, name_x, cols, tip, selected)
+local function menu_row(id, name, color, name_x, cols, tip, selected, row_h)
     local x, y = vc.xy(imgui.GetCursorPos());
-    local h = vc.z(MENU_ROW_H);
+    local h   = vc.z(row_h or MENU_ROW_H);
+    local top = vc.z(((row_h or MENU_ROW_H) - 16) / 2);
 
     imgui.PushStyleColor(ImGuiCol_Header, vc.alpha(C.on, 0.25));
     local clicked = imgui.Selectable('##' .. id, selected == true, 0, { 0, h });
@@ -469,9 +477,9 @@ local function menu_row(id, name, color, name_x, cols, tip, selected)
         imgui.SetTooltip(tip);
     end
 
-    menu_text(x + vc.z(name_x), y + vc.z(3), name, color);
+    menu_text(x + vc.z(name_x), y + top, name, color);
     for _, v in ipairs(cols) do
-        imgui.SetCursorPos({ x + vc.z(v[1]), y + vc.z(3) });
+        imgui.SetCursorPos({ x + vc.z(v[1]), y + top });
         imgui.TextColored(v[3], v[2]);
     end
 
@@ -490,10 +498,12 @@ end
 * @param {number} name_x - The left of the name inside the row.
 * @param {table} cols - The other columns.
 * @param {boolean} usable - True if the spell can be selected.
+* @param {number|nil} row_h - The row height at 100%.
+* @param {string|nil} tip - The tooltip of the row.
 * @return {boolean} True if the selected spells changed.
 --]]
-local function spell_row(id, spell, name, color, name_x, cols, usable)
-    local clicked, double = menu_row(id, name, color, name_x, cols, nil, ui.info_id == spell);
+local function spell_row(id, spell, name, color, name_x, cols, usable, row_h, tip)
+    local clicked, double = menu_row(id, name, color, name_x, cols, tip, ui.info_id == spell, row_h);
     if (clicked) then
         ui.info_id = spell;
     end
@@ -732,12 +742,36 @@ local function render_status()
 end
 
 --[[
+* Renders the name of the spell set that is on the player.
+--]]
+local function render_equipped_set()
+    local text, color = 'Not a saved set', C.mute;
+
+    if (blu.loader ~= nil) then
+        text, color = ('Loading %s'):fmt(blu.loaded_set or 'spells'), C.acc;
+    elseif (ui.equipped ~= nil) then
+        local name, changed = ui.equipped.name, ui.equipped.changed;
+        if (changed) then
+            text, color = ('%s (changed)'):fmt(name), C.gold;
+        elseif (name ~= nil) then
+            text, color = name, C.teal;
+        elseif (ui.equipped.empty) then
+            text = 'No spells set';
+        end
+    end
+
+    imgui.TextColored(C.dim, 'Equipped:');
+    imgui.SameLine();
+    imgui.TextColored(color, vc.fit_text(text, vc.avail_w()));
+end
+
+--[[
 * Renders the saved spell set controls.
 --]]
 local function render_sets()
     vc.section('SAVED SETS');
 
-    local width = vc.avail_w() - vc.z(160);
+    local width = vc.avail_w() - vc.z(234);
 
     imgui.PushItemWidth(width * 0.5);
     if (imgui.BeginCombo('##sets', ui.sets[ui.set_selected] or '(choose a set)')) then
@@ -762,6 +796,16 @@ local function render_sets()
     imgui.PopItemWidth();
     imgui.SameLine();
 
+    -- Load the shown set onto the character, read fresh from its file..
+    if (vc.button('Load', 'primary', 66) and blu.loader == nil and ui.sets[ui.set_selected] ~= nil) then
+        local name  = ui.sets[ui.set_selected];
+        local names = blu.read_set(name);
+        if (names ~= nil) then
+            ui.draft = blu.names_to_ids(names);
+            blu.load_spells(ui.draft, name);
+        end
+    end
+    imgui.SameLine();
     if (vc.button('Save', nil, 66)) then
         local name  = ui.set_name[1]:trim();
         local names = ui.draft:map(function (id)
@@ -781,6 +825,7 @@ local function render_sets()
         imgui.Text(('Delete spell set "%s"?'):fmt(name));
         if (vc.button('Delete Set', 'danger')) then
             ashita.fs.remove(blu.get_sets_path() .. name .. '.txt');
+            blu.sets_changed();
             ui.set_selected = 0;
             refresh_sets();
             imgui.CloseCurrentPopup();
@@ -1063,6 +1108,10 @@ local function render_page_spells()
         imgui.TextColored(C.dim, 'Selected:');
         imgui.SameLine();
         imgui.TextColored(points > max and C.bad or C.teal, ('%d of %d spells, %d of %d points'):fmt(ui.draft:len(), blu.get_slot_count(), points, max));
+        imgui.SameLine();
+        local line_x = imgui.GetCursorPosX();
+        imgui.SetCursorPosX(math.max(line_x, line_x + vc.avail_w() - vc.z(250)));
+        render_equipped_set();
 
         -- The trait column gives way on narrow windows so the stats stay readable..
         local room    = vc.avail_w() / vc.scale();
@@ -1105,6 +1154,27 @@ local function render_page_spells()
 end
 
 --[[
+* Adds the game's information on a spell to the columns of its trait search row.
+*
+* @param {table} cols - The columns to add to.
+* @param {table} v - The spell entry.
+* @param {table} color - The text color.
+* @return {string} The full spell description, for the row tooltip.
+--]]
+local function add_info_cols(cols, v, color)
+    local r    = v.res;
+    local desc = r.Description[1]:gsub('%s+', ' ');
+
+    cols:append({ 440, tostring(r.ManaCost), color });
+    cols:append({ 480, ('%.2fs'):fmt(r.CastTime / 4), color });
+    cols:append({ 535, ('%.2fs'):fmt(r.RecastDelay / 4), color });
+    cols:append({ 595, ELEMENTS[r.Element] or '', color });
+    cols:append({ 665, vc.fit_text(v.data.stats or '', vc.z(155)), color });
+    cols:append({ 825, vc.fit_text(desc, vc.z(vc.avail_w() / vc.scale() - 845)), color });
+    return desc;
+end
+
+--[[
 * Renders the spells and tiers of the selected trait.
 *
 * @param {table} cat - The trait category.
@@ -1120,16 +1190,18 @@ local function render_trait_details(cat)
     local result = calc_traits(ui.draft)[catid];
     local points = result ~= nil and result.points or 0;
 
-    imgui.Dummy({ 0, vc.z(2) });
+    imgui.Dummy({ 0, vc.z(6) });
     imgui.Indent(vc.z(8));
     imgui.TextColored(C.teal, cat.name);
+    imgui.Dummy({ 0, vc.z(5) });
     imgui.TextColored(C.dim, ('Your selected spells give %d trait point(s).'):fmt(points));
+    imgui.Dummy({ 0, vc.z(5) });
 
     local top, most = get_max_tier(cat);
     if (cat.tiers:len() > 0) then
         imgui.TextColored(C.gold, ('Max on CatsEye %d: %s (%d trait points from every available spell)'):fmt(LEVEL_CAP, top ~= nil and top.name or 'None', most));
     end
-    imgui.Dummy({ 0, vc.z(4) });
+    imgui.Dummy({ 0, vc.z(18) });
 
     if (cat.tiers:len() == 0) then
         imgui.TextColored(C.gold, 'No tier data is available for this trait.');
@@ -1138,6 +1210,7 @@ local function render_trait_details(cat)
         imgui.SetColumnWidth(0, vc.z(170));
         imgui.SetColumnWidth(1, vc.z(60));
         imgui.TextColored(C.dim, 'Tier');
+        imgui.Dummy({ 0, vc.z(8) });
         imgui.NextColumn();
         imgui.TextColored(C.dim, 'Needs');
         imgui.NextColumn();
@@ -1146,6 +1219,7 @@ local function render_trait_details(cat)
         cat.tiers:ieach(function (t)
             local color = points >= t.points and C.teal or (t.points <= most and C.text or C.mute);
             imgui.TextColored(color, t.name);
+            imgui.Dummy({ 0, vc.z(8) });
             imgui.NextColumn();
             imgui.TextColored(color, ('%d pts'):fmt(t.points));
             imgui.NextColumn();
@@ -1161,7 +1235,7 @@ local function render_trait_details(cat)
         end);
         imgui.Columns(1);
     end
-    imgui.Dummy({ 0, vc.z(6) });
+    imgui.Dummy({ 0, vc.z(18) });
     imgui.Unindent(vc.z(8));
 
     -- Collect the spells of this trait..
@@ -1174,7 +1248,7 @@ local function render_trait_details(cat)
         local r = res:GetSpellById(id + 512);
         if (spell.cat == catid and r ~= nil) then
             local need  = r.LevelRequired[17];
-            local entry = T{ id = id, name = r.Name[1], level = need, data = spell,
+            local entry = T{ id = id, name = r.Name[1], level = need, data = spell, res = r,
                              known = player:HasSpell(id + 512), usable = player:HasSpell(id + 512) and need <= level };
             if (need >= 1 and need <= LEVEL_CAP) then
                 spells:append(entry);
@@ -1189,7 +1263,8 @@ local function render_trait_details(cat)
     table.sort(spells, by_name);
     table.sort(capped, by_name);
 
-    column_titles({ { 8, 'Spell' }, { 195, 'Lv' }, { 235, 'Set' }, { 280, 'Trait' }, { 335, 'Status' } });
+    column_titles({ { 8, 'Spell' }, { 195, 'Lv' }, { 235, 'Set' }, { 280, 'Trait' }, { 335, 'Status' }, { 440, 'MP' }, { 480, 'Cast' }, { 535, 'Recast' }, { 595, 'Element' }, { 665, 'Stats' }, { 825, 'Description' } });
+    imgui.Dummy({ 0, vc.z(4) });
 
     spells:ieach(function (v)
         local on = ui.draft:hasval(v.id);
@@ -1209,8 +1284,9 @@ local function render_trait_details(cat)
             { 280, ('+%d'):fmt(v.data.weight), C.text },
             { 335, status, status_color },
         };
+        local desc  = add_info_cols(cols, v, C.text);
         local color = (not v.usable) and MENU_OFF or (on and MENU_TEXT or MENU_IDLE);
-        spell_row(('trait%d'):fmt(v.id), v.id, v.name, color, 8, cols, v.usable);
+        spell_row(('trait%d'):fmt(v.id), v.id, v.name, color, 8, cols, v.usable, TRAIT_ROW, desc);
     end);
 
     -- Spells above the level cap, kept apart so they are not mistaken for options..
@@ -1219,7 +1295,7 @@ local function render_trait_details(cat)
         imgui.Indent(vc.z(8));
         imgui.TextColored(C.gold, ('Not available on CatsEye %d server'):fmt(LEVEL_CAP));
         imgui.Unindent(vc.z(8));
-        imgui.Dummy({ 0, vc.z(4) });
+        imgui.Dummy({ 0, vc.z(8) });
 
         capped:ieach(function (v)
             local cols = T{
@@ -1227,7 +1303,8 @@ local function render_trait_details(cat)
                 { 235, tostring(v.data.points), MENU_OFF },
                 { 280, ('+%d'):fmt(v.data.weight), MENU_OFF },
             };
-            spell_row(('capped%d'):fmt(v.id), v.id, v.name, MENU_OFF, 8, cols, false);
+            local desc = add_info_cols(cols, v, MENU_OFF);
+            spell_row(('capped%d'):fmt(v.id), v.id, v.name, MENU_OFF, 8, cols, false, TRAIT_ROW, desc);
         end);
     end
 end
@@ -1251,7 +1328,8 @@ local function render_page_search()
                     effects = effects .. ' ' .. t.effect;
                 end);
                 if (is_type(v, ui.trait_type) and matches(filter, (v.name .. ' ' .. v.keywords .. effects):lower())) then
-                    if (imgui.Selectable(('  %s'):fmt(v.name), ui.trait_selected == v)) then
+                    local on = ui.trait_selected == v;
+                    if (menu_row(('cat%s'):fmt(v.name), v.name, on and MENU_TEXT or MENU_IDLE, 8, { }, nil, on, TRAIT_ROW)) then
                         ui.trait_selected = v;
                     end
                 end
@@ -1260,8 +1338,7 @@ local function render_page_search()
     imgui.EndGroup();
     imgui.SameLine();
 
-    imgui.BeginGroup();
-    pane('traitdetails', 0, INFO_H + 14, function ()
+    pane('traitdetails', 0, 8, function ()
         if (ui.trait_selected ~= 0) then
             render_trait_details(ui.trait_selected);
         else
@@ -1271,9 +1348,6 @@ local function render_page_search()
             imgui.Unindent(vc.z(8));
         end
     end);
-    ui.info_reserve = 8;
-    render_spell_info();
-    imgui.EndGroup();
 end
 
 --[[
@@ -1322,31 +1396,84 @@ local function render_sidebar(nav)
 end
 
 --[[
-* Renders the window.
+* Renders the on screen blue magic lock timer. Shown while spells are locked, whether the window is open or not.
 --]]
-function ui.render()
-    if (not ui.state.open[1]) then
-        if (ui.holding) then
-            restore_game_windows();
-        end
+local function render_lock_overlay()
+    if (ui.lock_left <= 0) then
         return;
     end
 
-    load_menu_font();
+    -- Start at the top middle of the screen until the player moves it..
+    local pos = ui.config.lock_pos;
+    if (type(pos) == 'table') then
+        imgui.SetNextWindowPos({ pos[1], pos[2] }, ImGuiCond_FirstUseEver);
+    else
+        local sw, sh = vc.xy(imgui.GetIO().DisplaySize);
+        imgui.SetNextWindowPos({ sw * 0.5, sh * 0.18 }, ImGuiCond_FirstUseEver, { 0.5, 0 });
+    end
+    imgui.SetNextWindowBgAlpha(0.75);
 
-    -- Keep the set spells current without reading them every frame..
+    local flags = bit.bor(ImGuiWindowFlags_NoTitleBar or 0, ImGuiWindowFlags_NoResize or 0, ImGuiWindowFlags_NoScrollbar or 0,
+                          ImGuiWindowFlags_NoCollapse or 0, ImGuiWindowFlags_AlwaysAutoResize or 0,
+                          ImGuiWindowFlags_NoFocusOnAppearing or 0, ImGuiWindowFlags_NoNav or 0, ImGuiWindowFlags_NoSavedSettings or 0);
+    if (imgui.Begin('##blusets_lock', true, flags)) then
+        imgui.TextColored(C.gold, ('Blue Magic Locked: %s'):fmt(get_lock_text()));
+        imgui.ProgressBar(ui.lock_left / math.max(ui.lock_left, blu.LOCK_SECONDS), { 220, 6 }, '');
+
+        -- Remember where the player drags it..
+        if (imgui.IsWindowHovered() and imgui.IsMouseReleased(0)) then
+            local x, y = vc.xy(imgui.GetWindowPos());
+            if (type(pos) ~= 'table' or pos[1] ~= x or pos[2] ~= y) then
+                ui.config.lock_pos = { x, y };
+                settings.save();
+            end
+        end
+    end
+    imgui.End();
+end
+
+--[[
+* Renders the window.
+--]]
+function ui.render()
+    local open = ui.state.open[1];
+
+    -- Only read the set spells while the window is open, and then twice a second rather than every frame. With the
+    -- window closed the lock timer runs off blu.last_change, which is stamped by every spell change packet..
     local now = os.clock();
-    if (now >= ui.refresh) then
+    if (open and (now >= ui.refresh or ui.equipped == nil)) then
         ui.refresh = now + 0.5;
+
+        local spells = blu.get_spells();
         ui.current = T{ };
-        blu.get_spells():ieach(function (id)
+        spells:ieach(function (id)
             if (id ~= 0) then
                 ui.current:append(id);
             end
         end);
+        ui.lock_until = now + blu.get_lock_left(spells);
+
+        local name, changed = blu.get_current_set(spells);
+        ui.equipped = { name = name, changed = changed, empty = ui.current:len() == 0 };
     end
 
-    ui.lock_left = blu.get_lock_left();
+    -- Count the lock down every frame from the last read, and pick up a spell change at once..
+    local left = ui.lock_until - now;
+    if (blu.last_change ~= nil) then
+        left = math.max(left, blu.last_change + blu.LOCK_SECONDS - now);
+    end
+    ui.lock_left = math.max(0, left);
+    render_lock_overlay();
+
+    if (not open) then
+        if (ui.holding) then
+            restore_game_windows();
+        end
+        ui.equipped = nil;
+        return;
+    end
+
+    load_menu_font();
 
     -- Open above every other window..
     if (ui.raise) then
