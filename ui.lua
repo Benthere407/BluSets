@@ -1408,8 +1408,15 @@ local function render_lock_overlay()
     if (type(pos) == 'table') then
         imgui.SetNextWindowPos({ pos[1], pos[2] }, ImGuiCond_FirstUseEver);
     else
-        local sw, sh = vc.xy(imgui.GetIO().DisplaySize);
-        imgui.SetNextWindowPos({ sw * 0.5, sh * 0.18 }, ImGuiCond_FirstUseEver, { 0.5, 0 });
+        -- DisplaySize is an ImVec2 userdata, so read its fields directly. (Falls back to 1280x720 if unreadable.)
+        local ok, sw, sh = pcall(function ()
+            local ds = imgui.GetIO().DisplaySize;
+            return tonumber(ds.x or ds[1]), tonumber(ds.y or ds[2]);
+        end);
+        if (not ok or sw == nil or sh == nil) then
+            sw, sh = 1280, 720;
+        end
+        imgui.SetNextWindowPos({ sw * 0.5 - 120, sh * 0.18 }, ImGuiCond_FirstUseEver);
     end
     imgui.SetNextWindowBgAlpha(0.75);
 
